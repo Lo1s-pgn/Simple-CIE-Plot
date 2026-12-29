@@ -1,0 +1,67 @@
+# Manual release build only — does NOT run on push or tag.
+# GitHub → Actions → "Build OFX release" → Run workflow → pick branch → Run workflow
+name: Build OFX release
+
+on:
+  workflow_dispatch:
+    inputs:
+      macos_universal:
+        description: macOS universal binary (arm64 + x86_64)
+        type: boolean
+        default: true
+
+concurrency:
+  group: build-ofx-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos:
+    name: macOS
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Read VERSION triplet
+        id: version
+        run: echo "triplet=$(head -n1 VERSION | tr -d '\r' | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        run: brew install freetype ninja
+
+      - name: Configure and build
+        run: |
+          set -euo pipefail
+          rm -rf build/macos
+          CMAKE_ARGS=(-DCMAKE_BUILD_TYPE=Release)
+          if [ "${{ inputs.macos_universal }}" = "true" ]; then
+            # Homebrew FreeType is arm64-only on Apple runners; bundle FreeType for fat binaries.
+            CMAKE_ARGS+=(
+              -DCMAKE_OSX_ARCHITECTURES=arm64\;x86_64
+              -DCIE_PLOT_USE_BUNDLED_TEXT_DEPS=ON
+            )
+          else
+            CMAKE_ARGS+=(
+              -DCIE_PLOT_USE_BUNDLED_TEXT_DEPS=OFF
+              -DCIE_PLOT_TEXT_DEPS_ALLOW_SYSTEM=ON
+            )
+          fi
+          cmake -S . -B build/macos "${CMAKE_ARGS[@]}"
+          cmake --build build/macos --parallel "$(sysctl -n hw.ncpu)"
+          test -d "release/LSP_Simple_CIE_Plot_${{ steps.version.outputs.triplet }}.ofx.bundle"
+
+      - name: Upload macOS OFX bundle
+        uses: actions/upload-artifact@v6
+        with:
+          name: LSP_Simple_CIE_Plot_${{ steps.version.outputs.triplet }}_macos
+          path: release/LSP_Simple_CIE_Plot_${{ steps.version.outputs.triplet }}.ofx.bundle/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: macOS artifact summary
+        if: success()
+        run: |
+          {
+            echo "### macOS build"
+            echo "Download artifact **LSP_Simple_CIE_Plot_${{ steps.version.outputs.triplet }}_macos** from this run's **Artifacts** section (bottom of the page)."
+          } >> "$GITHUB_STEP_SUMMARY"
